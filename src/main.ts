@@ -1,28 +1,32 @@
-// For more information, see https://crawlee.dev/
-import { Browser, ImpitHttpClient } from '@crawlee/impit-client';
-import { PlaywrightCrawler } from 'crawlee';
+import type SourceAdapter from './interfaces/ISource.js';
+import mcjSource from './sources/mcj.js';
 
-// PlaywrightCrawler crawls the web using a headless
-// browser controlled by the Playwright library.
-const crawler = new PlaywrightCrawler({
-    httpClient: new ImpitHttpClient({ browser: Browser.Chrome }),
-    // Use the requestHandler to process each of the crawled pages.
-    async requestHandler({ request, page, enqueueLinks, log, pushData }) {
-        const title = await page.title();
-        log.info(`Title of ${request.loadedUrl} is '${title}'`);
+const sources: SourceAdapter[] = [mcjSource];
 
-        // Save results as JSON to ./storage/datasets/default
-        await pushData({ title, url: request.loadedUrl });
+for (const source of sources) {
+    let accepted = 0;
+    let rejected = 0;
+    let failed = 0;
 
-        // Extract links from the current page
-        // and add them to the crawling queue.
-        await enqueueLinks();
-    },
-    // Comment this option to scrape the full website.
-    maxRequestsPerCrawl: 20,
-    // Uncomment this option to see the browser window.
-    // headless: false,
-});
+    for await (const { url, externalId } of source.discover()) {
+        try {
+            const raw = await source.extract(url);
+            const reason = source.prefilter?.(raw) ?? null;
 
-// Add first URL to the queue and start the crawl.
-await crawler.run(['https://crawlee.dev']);
+            if (reason) {
+                rejected++;
+                console.warn(`[${source.id}] rejected (${reason}) ${externalId}`);
+                continue;
+            }
+
+            accepted++;
+            console.log(`[${source.id}] ${externalId}`);
+            console.dir(raw, { depth: null });
+        } catch (err) {
+            failed++;
+            console.error(`[${source.id}] failed ${url}:`, err instanceof Error ? err.message : err);
+        }
+    }
+
+    console.log(`[${source.id}] done — accepted: ${accepted}, rejected: ${rejected}, failed: ${failed}`);
+}
