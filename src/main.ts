@@ -1,129 +1,24 @@
-import OpenAIDecisions from './decisions/OpenAIDecisions.js';
-import type { ParseAction } from './interfaces/IAIParser.js';
-import type IDecisions from './interfaces/IDecisions.js';
-import type { Verdict } from './interfaces/IDecisions.js';
-import type SourceAdapter from './interfaces/ISource.js';
-import ApiMcpClient from './mcp/ApiMcpClient.js';
-import DeepSeekParser from './parsers/DeepSeekParser.js';
-import mcjSource from './sources/mcj.js';
+// Runs every registered source in sequence. For a single source use `npm run crawl <sourceId>`.
+import { createDeps, isBrokenRun, loadEnv, runSource, type PipelineDeps } from './pipeline.js';
+import { SOURCES } from './sources/index.js';
 
-// Load .env if present; real environment variables (e.g. in Docker) take precedence.
+let exitCode = 0;
+let deps: PipelineDeps | undefined;
 try {
-    process.loadEnvFile();
-} catch {
-    // No .env file — rely on the process environment.
-}
-
-const env = (name: string) => process.env[name]?.trim() || undefined;
-
-const missing = ['DEEPSEEK_API_KEY', 'MCP_SERVER_URL'].filter((name) => !env(name));
-if (missing.length) {
-    console.error(`Missing required env vars: ${missing.join(', ')}. See .env.example.`);
-    process.exit(1);
-}
-
-const dryRun = env('AI_DRY_RUN') === 'true';
-const maxItems = env('MAX_ITEMS') ? Number(env('MAX_ITEMS')) : Infinity;
-
-const mcp = new ApiMcpClient({
-    url: env('MCP_SERVER_URL')!,
-    token: env('MCP_SERVER_TOKEN'),
-    allowedTools: env('MCP_ALLOWED_TOOLS')?.split(',').map((s) => s.trim()).filter(Boolean),
-    readOnly: dryRun,
-});
-await mcp.connect();
-
-const tools = await mcp.listTools();
-console.log(`MCP connected${dryRun ? ' (dry run)' : ''} — tools: ${tools.map((t) => t.name).join(', ') || '(none)'}`);
-
-const publishStatus = env('PUBLISH_STATUS') ?? 'PUBLISHED';
-
-const parser = new DeepSeekParser(mcp, {
-    apiKey: env('DEEPSEEK_API_KEY')!,
-    model: env('DEEPSEEK_MODEL'),
-    maxSteps: env('AI_MAX_STEPS') ? Number(env('AI_MAX_STEPS')) : undefined,
-    dryRun,
-    statusTools: env('PUBLISH_STATUS_TOOLS')?.split(',').map((s) => s.trim()).filter(Boolean),
-});
-
-// Quality gate. Without OPENAI_API_KEY every item goes to the parser as before (pending moderation).
-const decisions: IDecisions | null = env('OPENAI_API_KEY')
-    ? new OpenAIDecisions({
-          apiKey: env('OPENAI_API_KEY')!,
-          tipoCambioUSD: env('USD_CRC_RATE') ? Number(env('USD_CRC_RATE')) : 505,
-      })
-    : null;
-if (!decisions) console.warn('OPENAI_API_KEY not set — Decisions quality gate disabled.');
-
-const sources: SourceAdapter[] = [mcjSource];
-
-try {
-    for (const source of sources) {
-        const counts: Record<ParseAction | 'rejected' | 'published', number> = {
-            created: 0,
-            updated: 0,
-            skipped: 0,
-            failed: 0,
-            rejected: 0,
-            published: 0,
-        };
-        let processed = 0;
-
-        // Items are processed sequentially so duplicate checks see what the previous item created.
-        for await (const { url, externalId } of source.discover()) {
-            if (processed >= maxItems) break;
-            processed++;
-
-            try {
-                const raw = await source.extract(url);
-                const reason = source.prefilter?.(raw) ?? null;
-                if (reason) {
-                    counts.rejected++;
-                    console.warn(`[${source.id}] rejected (${reason}) ${externalId}`);
-                    continue;
-                }
-
-                let verdict: Verdict = 'moderacion';
-                if (decisions && source.toEvidence) {
-                    try {
-                        const decision = await decisions.decide(source.toEvidence(raw));
-                        verdict = decision.verdict;
-                        const chips = [
-                            decision.priceTier,
-                            ...decision.audiences,
-                            ...decision.freeFor.map((g) => `gratis:${g}`),
-                            decision.wheelchairAccessible && 'accesible',
-                        ].filter(Boolean);
-                        console.log(
-                            `[${source.id}] decision ${verdict} ${externalId}` +
-                                (decision.reasons.length ? ` — ${decision.reasons.join('; ')}` : '') +
-                                (chips.length ? ` [${chips.join(', ')}]` : ''),
-                        );
-                    } catch (err) {
-                        console.warn(`[${source.id}] decision failed ${externalId}, sending to moderation:`, err instanceof Error ? err.message : err);
-                    }
-                    if (verdict === 'rechazar') {
-                        counts.rejected++;
-                        continue;
-                    }
-                }
-
-                const status = verdict === 'publicar' ? publishStatus : undefined;
-                const result = await parser.parse({ source: source.id, externalId, url, raw, status });
-                counts[result.action]++;
-                if (status && !dryRun && (result.action === 'created' || result.action === 'updated')) counts.published++;
-                const ids = [result.eventId && `event=${result.eventId}`, result.placeId && `place=${result.placeId}`].filter(Boolean).join(' ');
-                const tools = result.toolCalls.map((c) => (c.ok ? c.name : `${c.name}!`)).join(' → ');
-                console.log(`[${source.id}] ${result.action} ${externalId}${ids ? ` (${ids})` : ''} — ${result.reason}`);
-                if (tools) console.log(`    tools: ${tools}`);
-            } catch (err) {
-                counts.failed++;
-                console.error(`[${source.id}] failed ${url}:`, err instanceof Error ? err.message : err);
-            }
+    loadEnv();
+    deps = await createDeps();
+    for (const source of Object.values(SOURCES)) {
+        try {
+            if (isBrokenRun(await runSource(source, deps))) exitCode = 1;
+        } catch (err) {
+            exitCode = 1;
+            console.error(`[${source.id}] aborted:`, err instanceof Error ? err.message : err);
         }
-
-        console.log(`[${source.id}] done —`, Object.entries(counts).map(([k, v]) => `${k}: ${v}`).join(', '));
     }
+} catch (err) {
+    console.error(err instanceof Error ? err.message : err);
+    exitCode = 1;
 } finally {
-    await mcp.close();
+    await deps?.mcp.close().catch(() => {});
 }
+process.exit(exitCode);
