@@ -53,6 +53,44 @@ function findJsonLdEvent($: ReturnType<typeof load>): Record<string, any> | null
     return null;
 }
 
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+/** Splits an ISO-ish date ("2026-10-31T19:00:00-06:00") into its date and HH:MM parts. */
+function splitDateTime(value: unknown): { date: string | null; time: string | null } {
+    const s = str(value);
+    if (!s) return { date: null, time: null };
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/);
+    return m ? { date: m[1], time: m[2] ?? null } : { date: s, time: null };
+}
+
+function venueOf(location: any): string | null {
+    const loc = Array.isArray(location) ? location[0] : location;
+    if (!loc) return null;
+    if (typeof loc === 'string') return str(loc);
+    const address = loc.address;
+    const addressText =
+        typeof address === 'string'
+            ? address
+            : [address?.streetAddress, address?.addressLocality, address?.addressRegion].filter(Boolean).join(', ');
+    return [str(loc.name), str(addressText)].filter(Boolean).join(' — ') || null;
+}
+
+/** Cost as the source states it in JSON-LD, without interpreting it. */
+function costOf(event: any): string | null {
+    if (event?.isAccessibleForFree === true || event?.isAccessibleForFree === 'true') return 'Gratis';
+    const offers = (Array.isArray(event?.offers) ? event.offers : event?.offers ? [event.offers] : []).filter(Boolean);
+    const prices = offers
+        .map((o: any) => (o.price !== undefined ? `${o.price}${o.priceCurrency ? ` ${o.priceCurrency}` : ''}` : null))
+        .filter(Boolean);
+    return prices.length ? prices.join(' / ') : null;
+}
+
+function imageOf(raw: RawItem): string | null {
+    const img = raw?.event?.image;
+    const first = Array.isArray(img) ? img[0] : img;
+    return str(typeof first === 'object' ? first?.url : first) ?? str(raw?.og?.image);
+}
+
 const mcjSource: SourceAdapter = {
     id: 'mcj',
 
@@ -106,6 +144,32 @@ const mcjSource: SourceAdapter = {
         if (!event.name || !event.startDate) return 'invalid';
         if (Number.isNaN(Date.parse(event.startDate))) return 'invalid';
         return null;
+    },
+
+    toEvidence(raw: RawItem) {
+        const event = raw?.event ?? {};
+        const start = splitDateTime(event.startDate);
+        const end = splitDateTime(event.endDate);
+        const keywords = event.keywords;
+        return {
+            source: 'mcj',
+            url: raw.url,
+            title: str(event.name) ?? str(raw?.og?.title) ?? '',
+            description: str(event.description) ?? '',
+            venue: venueOf(event.location),
+            startDate: start.date,
+            endDate: end.date,
+            startTime: start.time,
+            endTime: end.time,
+            format: str(event.eventAttendanceMode)?.replace(/^https?:\/\/schema\.org\//, '') ?? null,
+            categories: Array.isArray(keywords)
+                ? keywords.filter((k: unknown) => typeof k === 'string')
+                : typeof keywords === 'string'
+                  ? keywords.split(',').map((k) => k.trim()).filter(Boolean)
+                  : [],
+            costoSegunFuente: costOf(event),
+            imageUrl: imageOf(raw),
+        };
     },
 };
 

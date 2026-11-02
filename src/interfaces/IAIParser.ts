@@ -6,6 +6,11 @@ export interface ParseInput {
     externalId: string;
     url: string;
     raw: RawItem;
+    /**
+     * Status that code (never the model) injects into create/update tool calls, e.g. "PUBLISHED" after a
+     * `publicar` decision. When omitted, any status the model sends is stripped and the server default applies.
+     */
+    status?: string;
 }
 
 export type ParseAction = 'created' | 'updated' | 'skipped' | 'failed';

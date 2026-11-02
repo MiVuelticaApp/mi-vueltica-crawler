@@ -1,4 +1,7 @@
+import OpenAIDecisions from './decisions/OpenAIDecisions.js';
 import type { ParseAction } from './interfaces/IAIParser.js';
+import type IDecisions from './interfaces/IDecisions.js';
+import type { Verdict } from './interfaces/IDecisions.js';
 import type SourceAdapter from './interfaces/ISource.js';
 import ApiMcpClient from './mcp/ApiMcpClient.js';
 import DeepSeekParser from './parsers/DeepSeekParser.js';
@@ -33,18 +36,37 @@ await mcp.connect();
 const tools = await mcp.listTools();
 console.log(`MCP connected${dryRun ? ' (dry run)' : ''} — tools: ${tools.map((t) => t.name).join(', ') || '(none)'}`);
 
+const publishStatus = env('PUBLISH_STATUS') ?? 'PUBLISHED';
+
 const parser = new DeepSeekParser(mcp, {
     apiKey: env('DEEPSEEK_API_KEY')!,
     model: env('DEEPSEEK_MODEL'),
     maxSteps: env('AI_MAX_STEPS') ? Number(env('AI_MAX_STEPS')) : undefined,
     dryRun,
+    statusTools: env('PUBLISH_STATUS_TOOLS')?.split(',').map((s) => s.trim()).filter(Boolean),
 });
+
+// Quality gate. Without OPENAI_API_KEY every item goes to the parser as before (pending moderation).
+const decisions: IDecisions | null = env('OPENAI_API_KEY')
+    ? new OpenAIDecisions({
+          apiKey: env('OPENAI_API_KEY')!,
+          tipoCambioUSD: env('USD_CRC_RATE') ? Number(env('USD_CRC_RATE')) : 505,
+      })
+    : null;
+if (!decisions) console.warn('OPENAI_API_KEY not set — Decisions quality gate disabled.');
 
 const sources: SourceAdapter[] = [mcjSource];
 
 try {
     for (const source of sources) {
-        const counts: Record<ParseAction | 'rejected', number> = { created: 0, updated: 0, skipped: 0, failed: 0, rejected: 0 };
+        const counts: Record<ParseAction | 'rejected' | 'published', number> = {
+            created: 0,
+            updated: 0,
+            skipped: 0,
+            failed: 0,
+            rejected: 0,
+            published: 0,
+        };
         let processed = 0;
 
         // Items are processed sequentially so duplicate checks see what the previous item created.
@@ -61,8 +83,35 @@ try {
                     continue;
                 }
 
-                const result = await parser.parse({ source: source.id, externalId, url, raw });
+                let verdict: Verdict = 'moderacion';
+                if (decisions && source.toEvidence) {
+                    try {
+                        const decision = await decisions.decide(source.toEvidence(raw));
+                        verdict = decision.verdict;
+                        const chips = [
+                            decision.priceTier,
+                            ...decision.audiences,
+                            ...decision.freeFor.map((g) => `gratis:${g}`),
+                            decision.wheelchairAccessible && 'accesible',
+                        ].filter(Boolean);
+                        console.log(
+                            `[${source.id}] decision ${verdict} ${externalId}` +
+                                (decision.reasons.length ? ` — ${decision.reasons.join('; ')}` : '') +
+                                (chips.length ? ` [${chips.join(', ')}]` : ''),
+                        );
+                    } catch (err) {
+                        console.warn(`[${source.id}] decision failed ${externalId}, sending to moderation:`, err instanceof Error ? err.message : err);
+                    }
+                    if (verdict === 'rechazar') {
+                        counts.rejected++;
+                        continue;
+                    }
+                }
+
+                const status = verdict === 'publicar' ? publishStatus : undefined;
+                const result = await parser.parse({ source: source.id, externalId, url, raw, status });
                 counts[result.action]++;
+                if (status && !dryRun && (result.action === 'created' || result.action === 'updated')) counts.published++;
                 const ids = [result.eventId && `event=${result.eventId}`, result.placeId && `place=${result.placeId}`].filter(Boolean).join(' ');
                 const tools = result.toolCalls.map((c) => (c.ok ? c.name : `${c.name}!`)).join(' → ');
                 console.log(`[${source.id}] ${result.action} ${externalId}${ids ? ` (${ids})` : ''} — ${result.reason}`);

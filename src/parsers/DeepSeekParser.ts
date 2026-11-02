@@ -15,6 +15,8 @@ export interface DeepSeekParserOptions {
     maxSteps?: number;
     /** When true, the model only has read-only tools and must not claim to have created anything. */
     dryRun?: boolean;
+    /** Tools whose `status` argument is controlled by code (see ParseInput.status). */
+    statusTools?: string[];
 }
 
 type ChatMessage =
@@ -53,6 +55,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export default class DeepSeekParser implements IAIParser {
     private readonly model: string;
     private readonly maxSteps: number;
+    private readonly statusTools: Set<string>;
 
     constructor(
         private readonly mcp: ApiMcpClient,
@@ -60,6 +63,7 @@ export default class DeepSeekParser implements IAIParser {
     ) {
         this.model = options.model || 'deepseek-chat';
         this.maxSteps = options.maxSteps ?? 12;
+        this.statusTools = new Set(options.statusTools ?? ['create_event', 'update_event']);
     }
 
     async parse(input: ParseInput): Promise<ParseResult> {
@@ -88,6 +92,11 @@ export default class DeepSeekParser implements IAIParser {
                     let result;
                     try {
                         args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
+                        if (this.statusTools.has(call.function.name)) {
+                            // Publishing is decided in code, never by the model.
+                            delete args.status;
+                            if (input.status) args.status = input.status;
+                        }
                         result = await this.mcp.callTool(call.function.name, args);
                     } catch (err) {
                         result = { isError: true, text: `Invalid tool arguments: ${(err as Error).message}` };
@@ -141,12 +150,13 @@ export default class DeepSeekParser implements IAIParser {
 
 /** Keeps the prompt small: trims long descriptions. */
 function compactInput(input: ParseInput): ParseInput {
-    const raw = structuredClone(input.raw);
+    const { status: _status, ...rest } = input; // status is applied in code; the model never sees it
+    const raw = structuredClone(rest.raw);
     const desc = raw?.event?.description;
     if (typeof desc === 'string' && desc.length > MAX_DESCRIPTION_CHARS) {
         raw.event.description = `${desc.slice(0, MAX_DESCRIPTION_CHARS)}…`;
     }
-    return { ...input, raw };
+    return { ...rest, raw };
 }
 
 function parseFinalAnswer(content: string | null): Omit<ParseResult, 'toolCalls'> {
