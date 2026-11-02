@@ -5,6 +5,8 @@ import type { Verdict } from './interfaces/IDecisions.js';
 import type SourceAdapter from './interfaces/ISource.js';
 import ApiMcpClient from './mcp/ApiMcpClient.js';
 import DeepSeekParser from './parsers/DeepSeekParser.js';
+import type { RunEvent } from './telemetry/events.js';
+import { noopRecorder, type Recorder } from './telemetry/RunRecorder.js';
 
 export type Counts = Record<ParseAction | 'rejected' | 'published', number>;
 
@@ -15,6 +17,7 @@ export interface PipelineDeps {
     dryRun: boolean;
     maxItems: number;
     publishStatus: string;
+    mcpTools: string[];
 }
 
 export const env = (name: string) => process.env[name]?.trim() || undefined;
@@ -66,11 +69,11 @@ export async function createDeps(): Promise<PipelineDeps> {
         : null;
     if (!decisions) console.warn('OPENAI_API_KEY not set — Decisions quality gate disabled.');
 
-    return { mcp, parser, decisions, dryRun, maxItems, publishStatus: env('PUBLISH_STATUS') ?? 'PUBLISHED' };
+    return { mcp, parser, decisions, dryRun, maxItems, publishStatus: env('PUBLISH_STATUS') ?? 'PUBLISHED', mcpTools: tools.map((t) => t.name) };
 }
 
 /** Runs the full pipeline for one source: discover → extract → prefilter → decisions → parser (MCP tools). */
-export async function runSource(source: SourceAdapter, deps: PipelineDeps): Promise<Counts> {
+export async function runSource(source: SourceAdapter, deps: PipelineDeps, recorder: Recorder = noopRecorder): Promise<Counts> {
     const { parser, decisions, dryRun, maxItems, publishStatus } = deps;
     const counts: Counts = { created: 0, updated: 0, skipped: 0, failed: 0, rejected: 0, published: 0 };
     let processed = 0;
@@ -78,22 +81,40 @@ export async function runSource(source: SourceAdapter, deps: PipelineDeps): Prom
     // Items are processed sequentially so duplicate checks see what the previous item created.
     for await (const { url, externalId } of source.discover()) {
         if (processed >= maxItems) break;
-        processed++;
+        const seq = ++processed;
+        const itemStart = Date.now();
+        recorder.emit({ type: 'item.discovered', seq, externalId, url });
 
         try {
             const raw = await source.extract(url);
+            recorder.emit(extractedEvent(seq, source, raw));
             const reason = source.prefilter?.(raw) ?? null;
+            recorder.emit({ type: 'item.prefilter', seq, reason });
             if (reason) {
                 counts.rejected++;
                 console.warn(`[${source.id}] rejected (${reason}) ${externalId}`);
+                recorder.emit(resultEvent(seq, 'rejected', `Prefilter: ${reason}`, itemStart));
                 continue;
             }
 
             let verdict: Verdict = 'moderacion';
             if (decisions && source.toEvidence) {
                 try {
-                    const decision = await decisions.decide(source.toEvidence(raw));
+                    const evidence = source.toEvidence(raw);
+                    const decision = await decisions.decide(evidence);
                     verdict = decision.verdict;
+                    recorder.emit({
+                        type: 'item.decision',
+                        seq,
+                        verdict,
+                        reasons: decision.reasons,
+                        priceTier: decision.priceTier,
+                        audiences: decision.audiences,
+                        freeFor: decision.freeFor,
+                        wheelchairAccessible: decision.wheelchairAccessible,
+                        answers: decision.raw,
+                        evidence,
+                    });
                     const chips = [
                         decision.priceTier,
                         ...decision.audiences,
@@ -106,17 +127,28 @@ export async function runSource(source: SourceAdapter, deps: PipelineDeps): Prom
                             (chips.length ? ` [${chips.join(', ')}]` : ''),
                     );
                 } catch (err) {
+                    recorder.emit({ type: 'item.decision_error', seq, message: err instanceof Error ? err.message : String(err) });
                     console.warn(`[${source.id}] decision failed ${externalId}, sending to moderation:`, err instanceof Error ? err.message : err);
                 }
                 if (verdict === 'rechazar') {
                     counts.rejected++;
+                    recorder.emit(resultEvent(seq, 'rejected', 'Rechazado por Decisions', itemStart));
                     continue;
                 }
             }
 
             const status = verdict === 'publicar' ? publishStatus : undefined;
-            const result = await parser.parse({ source: source.id, externalId, url, raw, status });
+            const result = await parser.parse(
+                { source: source.id, externalId, url, raw, status },
+                { onToolCall: (c) => recorder.emit({ type: 'item.tool_call', seq, ...c }) },
+            );
             counts[result.action]++;
+            recorder.emit({
+                ...resultEvent(seq, result.action, result.reason, itemStart),
+                eventId: result.eventId ?? null,
+                placeId: result.placeId ?? null,
+                status: status ?? null,
+            });
             if (status && !dryRun && (result.action === 'created' || result.action === 'updated')) counts.published++;
             const ids = [result.eventId && `event=${result.eventId}`, result.placeId && `place=${result.placeId}`].filter(Boolean).join(' ');
             const tools = result.toolCalls.map((c) => (c.ok ? c.name : `${c.name}!`)).join(' → ');
@@ -124,6 +156,7 @@ export async function runSource(source: SourceAdapter, deps: PipelineDeps): Prom
             if (tools) console.log(`    tools: ${tools}`);
         } catch (err) {
             counts.failed++;
+            recorder.emit({ type: 'item.error', seq, message: err instanceof Error ? err.message : String(err), durationMs: Date.now() - itemStart });
             console.error(`[${source.id}] failed ${url}:`, err instanceof Error ? err.message : err);
         }
     }
@@ -135,4 +168,40 @@ export async function runSource(source: SourceAdapter, deps: PipelineDeps): Prom
 /** True when the run produced failures and nothing else useful — signals a broken run to cron/monitoring. */
 export function isBrokenRun(c: Counts): boolean {
     return c.failed > 0 && c.created + c.updated + c.skipped === 0;
+}
+
+function resultEvent(seq: number, action: string, reason: string, start: number): Extract<RunEvent, { type: 'item.result' }> {
+    return { type: 'item.result', seq, action, reason, eventId: null, placeId: null, status: null, durationMs: Date.now() - start };
+}
+
+function extractedEvent(seq: number, source: SourceAdapter, raw: unknown): RunEvent {
+    let ev: ReturnType<NonNullable<SourceAdapter['toEvidence']>> | null = null;
+    try {
+        ev = source.toEvidence?.(raw) ?? null;
+    } catch {
+        // Best effort: the trace just shows fewer fields.
+    }
+    return {
+        type: 'item.extracted',
+        seq,
+        title: ev?.title || null,
+        startDate: [ev?.startDate, ev?.startTime].filter(Boolean).join(' ') || null,
+        venue: ev?.venue ?? null,
+        imageUrl: ev?.imageUrl ?? null,
+        raw,
+    };
+}
+
+/** The `run.start` event for a run; `deps` is null when setup failed before MCP connected. */
+export function runStartEvent(source: SourceAdapter, deps: PipelineDeps | null, runId: string): RunEvent {
+    return {
+        type: 'run.start',
+        runId,
+        source: source.id,
+        pid: process.pid,
+        dryRun: deps?.dryRun ?? env('AI_DRY_RUN') === 'true',
+        maxItems: deps && Number.isFinite(deps.maxItems) ? deps.maxItems : null,
+        decisionsEnabled: Boolean(deps?.decisions),
+        mcpTools: deps?.mcpTools ?? [],
+    };
 }

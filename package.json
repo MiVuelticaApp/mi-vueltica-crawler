@@ -23,6 +23,8 @@
         "start:dev": "tsx src/main.ts",
         "crawl": "tsx src/crawl.ts",
         "crawl:prod": "node dist/crawl.js",
+        "viz": "tsx src/viz/server.ts",
+        "viz:prod": "node dist/viz/server.js",
         "build": "tsc",
         "test": "echo \"Error: oops, the actor has no tests yet, sad!\" && exit 1"
     },

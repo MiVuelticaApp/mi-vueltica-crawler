@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crawl Pipeline</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">◈</span> Pipeline</div>
+  <div class="runpick">
+    <button id="runBtn" class="btn">…</button>
+    <div id="runMenu" class="menu"><div class="dir muted small" id="dir"></div></div>
+  </div>
+  <div id="status"></div>
+  <div id="counters" class="counters"></div>
+  <div class="spacer"></div>
+  <div class="replay">
+    <button id="play" class="btn icon" title="Reproducir la corrida">▶</button>
+    <div id="speed" class="seg"><button data-speed="1">1×</button><button data-speed="5">5×</button><button data-speed="20">20×</button><button data-speed="60">60×</button></div>
+    <input id="scrub" type="range" min="0" max="1000" value="1000" aria-label="Línea de tiempo">
+    <span id="clock" class="muted small mono"></span>
+    <button id="live" class="btn small" hidden>● En vivo</button>
+  </div>
+</header>
+
+<div class="stage">
+  <svg id="canvas" role="img" aria-label="Grafo del pipeline"></svg>
+  <div class="zoom"><button id="zin" class="btn icon" title="Acercar">+</button><button id="zout" class="btn icon" title="Alejar">−</button><button id="zfit" class="btn icon" title="Ajustar">⤢</button></div>
+  <div id="empty" class="empty" hidden>
+    <div class="big">◈</div>
+    <p>Todavía no hay corridas.</p>
+    <p class="muted">Corré <code>npm run crawl &lt;sourceId&gt;</code> y aparece aquí en vivo.</p>
+  </div>
+  <aside id="inspector" class="inspector"></aside>
+</div>
+
+<footer class="execs">
+  <span class="lbl muted small">Items</span>
+  <div id="strip" class="strip"></div>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

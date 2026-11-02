@@ -1,5 +1,5 @@
 import type IAIParser from '../interfaces/IAIParser.js';
-import type { ParseAction, ParseInput, ParseResult } from '../interfaces/IAIParser.js';
+import type { ParseAction, ParseHooks, ParseInput, ParseResult } from '../interfaces/IAIParser.js';
 import type ApiMcpClient from '../mcp/ApiMcpClient.js';
 
 const DEEPSEEK_URL = 'https://api.deepseek.com/chat/completions';
@@ -66,7 +66,7 @@ export default class DeepSeekParser implements IAIParser {
         this.statusTools = new Set(options.statusTools ?? ['create_event', 'update_event']);
     }
 
-    async parse(input: ParseInput): Promise<ParseResult> {
+    async parse(input: ParseInput, hooks?: ParseHooks): Promise<ParseResult> {
         const toolCalls: ParseResult['toolCalls'] = [];
         const tools = (await this.mcp.listTools()).map((t) => ({
             type: 'function' as const,
@@ -102,6 +102,11 @@ export default class DeepSeekParser implements IAIParser {
                         result = { isError: true, text: `Invalid tool arguments: ${(err as Error).message}` };
                     }
                     toolCalls.push({ name: call.function.name, ok: !result.isError });
+                    try {
+                        hooks?.onToolCall?.({ step, name: call.function.name, args, ok: !result.isError, result: result.text });
+                    } catch {
+                        // Observers never affect parsing.
+                    }
                     messages.push({
                         role: 'tool',
                         tool_call_id: call.id,

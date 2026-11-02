@@ -6,3 +6,6 @@ storage
 
 # installed files
 node_modules
+
+# crawl run logs (visualizer)
+runs
