@@ -1,56 +1,115 @@
-# mi-vueltica-crawler
+# MiVueltica · Crawler
 
-Crawls event sources and runs each item through the pipeline:
-**source (discover/extract/prefilter) → Decisions quality gate → DeepSeek parser → MCP tools** (create/update events and places).
+Crawls event sources and publishes what it finds to MiVueltica through the API's MCP tools.
 
-Copy `.env.example` to `.env` and fill it in.
+| Repository | What it is |
+|---|---|
+| [mi-vueltica-app](https://github.com/MiVuelticaApp/mi-vueltica-app) | Mobile app (iOS, Android and web) |
+| [mi-vueltica-api](https://github.com/MiVuelticaApp/mi-vueltica-api) | REST API and MCP server |
+| [mi-vueltica-web](https://github.com/MiVuelticaApp/mi-vueltica-web) | Marketing website |
+| **mi-vueltica-crawler** | Event crawler (private) |
 
-## Running one source
+## Features
 
-```sh
-npm run crawl <sourceId>        # dev (tsx)
-npm run build && npm run crawl:prod <sourceId>   # compiled
+Each item goes through the pipeline:
+
+**source (discover / extract / prefilter) → Decisions quality gate → DeepSeek parser → MCP tools** (create or update events and places)
+
+- Sources are registered in `src/sources/index.ts` (currently `mcj`).
+- The Decisions quality gate (OpenAI) decides whether an item is published or sent to moderation. It is off when `OPENAI_API_KEY` is empty.
+- Every run writes a full trace that the visualizer can show live or replay.
+
+## Tech stack
+
+- Node.js and TypeScript (ES modules)
+- Crawlee, Playwright and Cheerio
+- DeepSeek for parsing, OpenAI for the quality gate
+- MCP client for mi-vueltica-api
+- Docker (Apify Playwright image)
+
+## Requirements
+
+- Node.js 24
+- A running mi-vueltica-api with its MCP server, and an MCP token
+- A DeepSeek API key
+
+## Getting started
+
+```bash
+npm install
+cp .env.example .env
+AI_DRY_RUN=true MAX_ITEMS=2 npm run crawl mcj
 ```
 
-Available sources are registered in `src/sources/index.ts` (currently `mcj`).
+With `AI_DRY_RUN=true` only read-only MCP tools are available, so nothing is created.
 
-Handy for testing: `AI_DRY_RUN=true MAX_ITEMS=2 npm run crawl mcj`. In this mode only read-only MCP tools are available, so nothing is created.
+## Commands
 
-`npm start` runs every registered source in sequence.
+| Command | What it does |
+|---|---|
+| `npm run crawl <sourceId>` | Run one source (development, tsx) |
+| `npm run build` then `npm run crawl:prod <sourceId>` | Run one source from the compiled build |
+| `npm start` | Run every registered source in sequence |
+| `npm run viz` | Run visualizer at <http://127.0.0.1:4000> |
 
-### Exit codes
+Exit codes:
 
 | Code | Meaning |
-| ---- | ------- |
+|---|---|
 | 0 | Run completed |
 | 1 | Fatal error (missing env, MCP unreachable, discovery failed) or every processed item failed |
 | 2 | Missing or unknown `sourceId` |
 
-## Visualizer
+## Configuration
 
-Every run writes its full trace to `runs/<timestamp>-<source>-<pid>.jsonl`. That covers each item's extraction, prefilter, Decisions answers, every MCP tool call with args and result, and the final action. Set `RUNS_DIR` to change the folder, or `RUNS_DIR=off` to disable it.
+Variables in `.env` (see `.env.example`):
 
-```sh
-npm run viz        # http://127.0.0.1:4000 (VIZ_PORT to change)
+| Variable | Purpose |
+|---|---|
+| `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL` | Parser model |
+| `MCP_SERVER_URL`, `MCP_SERVER_TOKEN` | mi-vueltica-api MCP server |
+| `MCP_ALLOWED_TOOLS` | Optional allowlist of MCP tools |
+| `AI_DRY_RUN` | `true` exposes only read-only tools |
+| `AI_MAX_STEPS`, `MAX_ITEMS` | Parser step limit and item limit (for testing) |
+| `OPENAI_API_KEY` | Decisions quality gate (off when empty) |
+| `USD_CRC_RATE` | Reference exchange rate, colones per US dollar |
+| `PUBLISH_STATUS`, `PUBLISH_STATUS_TOOLS` | Status set on create / update when a decision says "publicar" |
+| `RUNS_DIR` | Folder for run traces (default `./runs`, `off` disables them) |
+| `VIZ_PORT` | Visualizer port (default 4000) |
+
+## Project structure
+
+```
+src/
+├── crawl.ts         # Runs one source
+├── main.ts          # Runs every source
+├── pipeline.ts      # Item pipeline
+├── sources/         # Event sources (mcj)
+├── decisions/       # Quality gate rules and thresholds
+├── parsers/         # DeepSeek parser
+├── mcp/             # MCP client for the API
+├── telemetry/       # Run recorder
+└── viz/             # Visualizer server
+viz/                 # Visualizer UI (plain ES modules, no build step)
 ```
 
-The page draws the pipeline as a workflow graph, in the style of n8n:
+### Visualizer
 
-**Run → Discover → Extract → Prefilter → Decisions → AI Parser (⇄ one node per MCP tool) → Result → created / updated / skipped / failed**
+Every run writes its trace to `runs/<timestamp>-<source>-<pid>.jsonl`: each item's extraction, prefilter, Decisions answers, every MCP tool call with its arguments and result, and the final action. `npm run viz` draws the pipeline as a workflow graph:
 
-There are side branches for prefilter rejections, Decisions rejections and errors.
+**Run → Discover → Extract → Prefilter → Decisions → AI Parser (one node per MCP tool) → Result → created / updated / skipped / failed**
 
-- **Live:** a run started by cron appears by itself. Nodes spin while an item is inside them, and tokens flow along the edges as items move. Edge labels count items, and the Decisions → Parser edge is split into *publicar* and *moderación*.
-- **Node inspector:** click a node to see its stats and the items that reached it, with the **Input | Output** of that node for each item. That covers the raw extraction, the Decisions evidence and answers, and every MCP call's args and result.
-- **Item trace:** click an item in the bottom strip to light up its path and see it stage by stage. Esc clears it.
-- **Replay:** ▶ plays back a finished run at 1×, 5×, 20× or 60×. The scrubber jumps to any moment. Space toggles play.
-- **Canvas:** drag to pan, scroll to zoom, ⤢ to fit.
+- **Live:** a run started by cron appears on its own, and items move along the edges.
+- **Node inspector:** click a node to see its stats and the input and output of each item.
+- **Item trace:** click an item in the bottom strip to highlight its path. Esc clears it.
+- **Replay:** plays back a finished run at 1x, 5x, 20x or 60x. Space toggles play.
+- **Canvas:** drag to pan, scroll to zoom.
 
-The UI is plain ES modules in `viz/` with no build step. The server binds to localhost only, so it has no auth. Delete old files in `runs/` whenever you like.
+The server binds to localhost only, so it has no auth. Old files in `runs/` can be deleted at any time.
 
-## Scheduling
+## Deployment
 
-Scheduling happens outside this repo. Point any scheduler at the command. Examples:
+Scheduling happens outside this repo: point any scheduler at the command.
 
 ```cron
 # crontab: mcj every 6 hours
@@ -62,4 +121,9 @@ Scheduling happens outside this repo. Point any scheduler at the command. Exampl
 schtasks /Create /TN "crawl-mcj" /SC HOURLY /MO 6 /TR "cmd /c cd /d D:\mi-vueltica\mi-vueltica-crawler && npm run crawl mcj >> logs\crawl-mcj.log 2>&1"
 ```
 
-Don't let two runs of the same source overlap: the parser's duplicate check assumes items are processed one at a time.
+Do not let two runs of the same source overlap: the parser's duplicate check assumes items are processed one at a time.
+
+## Documentation
+
+- `src/sources/index.ts`: how to register a new source
+- `.env.example`: every variable with its default
