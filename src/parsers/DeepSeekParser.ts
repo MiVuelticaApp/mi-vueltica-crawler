@@ -35,13 +35,20 @@ Recibes UN evento crudo extraído de una fuente web (JSON) y debes registrarlo e
 
 Reglas:
 1. Categorías: consulta la lista de categorías con la herramienta correspondiente y usa solo un id existente. Nunca inventes ids.
-2. Duplicados: ANTES de crear, busca si ya existe un evento con el mismo título (o muy similar) y la misma fecha de inicio. Si existe y no cambió nada relevante, no crees nada y responde action "skipped". Si existe pero cambió (fechas, descripción, lugar), actualízalo si hay herramienta para ello y responde "updated".
-3. Lugar: si el evento tiene un lugar físico, búscalo por nombre y/o coordenadas. Si no existe, créalo. El cantón usa el código INEC (id = provincia*100 + cantón, p.ej. 101 = San José, 301 = Cartago); si no estás seguro del cantón, dedúcelo de las coordenadas o del nombre del lugar.
-4. Fechas: envíalas en ISO 8601 UTC (las fuentes de Costa Rica suelen venir en -06:00: suma 6 horas). endsAt debe ser >= startsAt; si no hay fecha de fin, omítela.
-5. targetAudience: uno de EVERYONE, CHILDREN, ADULTS, SENIORS (por defecto EVERYONE, usa los demás solo si la fuente lo indica claramente).
+2. Duplicados: ANTES de crear, busca si ya existe un evento con el mismo título (o muy similar) y la misma fecha de inicio. Si existe, no crees otro. Si cambió algo relevante (fechas, descripción, lugar) y tienes una herramienta para actualizar eventos, actualízalo y responde "updated". En cualquier otro caso responde "skipped"; si cambió algo, explica qué en "reason".
+3. Ubicación: un evento lleva placeId O su propia ubicación, nunca ambos.
+   - Si ocurre en un lugar fijo (teatro, museo, auditorio, parque, centro cultural), búscalo con search_places por nombre y/o coordenadas y usa su placeId. Créalo con create_place solo si es un lugar permanente que no existe.
+   - Si no es un lugar fijo (feria en la calle, recorrido, varias sedes) o no estás seguro, no uses placeId: envía en el evento cantonId y, si los conoces, latitude/longitude/address.
+   - Con placeId no envíes latitude, longitude, address ni cantonId (la API lo rechaza).
+   - El cantón usa el código INEC (id = provincia*100 + cantón, p.ej. 101 = San José, 301 = Cartago); dedúcelo de las coordenadas o del nombre del lugar. Sin cantonId el evento no aparece al filtrar por cantón.
+4. Fechas: ISO 8601 con zona horaria. Si la fuente trae la fecha con offset (p.ej. 2026-12-01T18:00:00-06:00), cópiala tal cual; no la conviertas a UTC. Si no trae offset, usa la hora local de Costa Rica con -06:00. Si solo hay fecha sin hora, usa T00:00:00-06:00 y dilo en "reason". endsAt debe ser >= startsAt; si no hay fecha de fin, omítela.
+5. Precio y públicos (no uses targetAudience):
+   - pricePerPerson: precio general por persona en colones, entero (0 = gratis, máximo 5000). Solo si la fuente lo indica; si no, omítelo.
+   - audiences: ["todo"] salvo que la fuente indique claramente "familias", "estudiantes" o "ciudadanosOro" (adultos mayores).
+   - freeFor: grupos que entran gratis aunque haya precio ("estudiantes", "ciudadanosOro"). wheelchair: true solo si la fuente dice que es accesible.
 6. Descripción: texto limpio en español, sin emojis decorativos innecesarios; conserva datos útiles (precio, venta de entradas, edad recomendada).
 7. Si una herramienta devuelve error, lee el mensaje y corrige los argumentos. No repitas exactamente la misma llamada fallida.
-8. Todo lo que crees queda pendiente de moderación; no intentes publicarlo.
+8. Todo lo que crees queda pendiente de moderación; no intentes publicarlo. No envíes sourceId: lo asigna el sistema.
 
 Cuando termines, responde SOLO con un JSON (sin texto adicional ni bloques de código):
 {"action": "created" | "updated" | "skipped" | "failed", "eventId": "<id o null>", "placeId": "<id o null>", "reason": "<explicación breve>"}`;
@@ -94,6 +101,7 @@ export default class DeepSeekParser implements IAIParser {
                     let result;
                     try {
                         args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
+                        if (input.patchArgs) args = input.patchArgs(call.function.name, args);
                         // Publishing is decided in code, never by the model.
                         result = this.hiddenTools.has(call.function.name)
                             ? { isError: true, text: `Tool "${call.function.name}" is not available.` }
@@ -155,12 +163,13 @@ export default class DeepSeekParser implements IAIParser {
 
 /** Keeps the prompt small: trims long descriptions. */
 function compactInput(input: ParseInput): ParseInput {
-    const raw = structuredClone(input.raw);
+    const { patchArgs: _patchArgs, ...rest } = input; // applied in code; the model never sees it
+    const raw = structuredClone(rest.raw);
     const desc = raw?.event?.description;
     if (typeof desc === 'string' && desc.length > MAX_DESCRIPTION_CHARS) {
         raw.event.description = `${desc.slice(0, MAX_DESCRIPTION_CHARS)}…`;
     }
-    return { ...input, raw };
+    return { ...rest, raw };
 }
 
 function parseFinalAnswer(content: string | null): Omit<ParseResult, 'toolCalls'> {
