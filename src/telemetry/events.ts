@@ -37,9 +37,11 @@ export type RunEvent =
           eventId: string | null;
           placeId: string | null;
           reason: string;
-          status: string | null;
+          /** True when the event was published through the publish tool after a `publicar` verdict. */
+          published: boolean;
           durationMs: number;
       }
+    | { type: 'item.publish'; seq: number; target: 'event' | 'place'; id: string; ok: boolean; result: string }
     | { type: 'item.error'; seq: number; message: string; durationMs: number }
     | { type: 'run.end'; counts: Record<string, number> | null; exitCode: number; durationMs: number; error?: string };
 

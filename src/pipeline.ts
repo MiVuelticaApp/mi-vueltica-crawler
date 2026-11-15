@@ -1,5 +1,5 @@
 import OpenAIDecisions from './decisions/OpenAIDecisions.js';
-import type { ParseAction } from './interfaces/IAIParser.js';
+import type { ParseAction, ParseResult } from './interfaces/IAIParser.js';
 import type IDecisions from './interfaces/IDecisions.js';
 import type { Verdict } from './interfaces/IDecisions.js';
 import type SourceAdapter from './interfaces/ISource.js';
@@ -10,13 +10,18 @@ import { noopRecorder, type Recorder } from './telemetry/RunRecorder.js';
 
 export type Counts = Record<ParseAction | 'rejected' | 'published', number>;
 
+/** MCP tools that publish content. Called from code after a `publicar` verdict; hidden from the model. */
+const PUBLISH_TOOLS = {
+    event: { tool: 'publish_event', arg: 'eventId' },
+    place: { tool: 'publish_place', arg: 'placeId' },
+} as const;
+
 export interface PipelineDeps {
     mcp: ApiMcpClient;
     parser: DeepSeekParser;
     decisions: IDecisions | null;
     dryRun: boolean;
     maxItems: number;
-    publishStatus: string;
     mcpTools: string[];
 }
 
@@ -57,7 +62,7 @@ export async function createDeps(): Promise<PipelineDeps> {
         model: env('DEEPSEEK_MODEL'),
         maxSteps: env('AI_MAX_STEPS') ? Number(env('AI_MAX_STEPS')) : undefined,
         dryRun,
-        statusTools: env('PUBLISH_STATUS_TOOLS')?.split(',').map((s) => s.trim()).filter(Boolean),
+        hiddenTools: [PUBLISH_TOOLS.event.tool, PUBLISH_TOOLS.place.tool],
     });
 
     // Quality gate. Without OPENAI_API_KEY every item goes to the parser as before (pending moderation).
@@ -68,13 +73,16 @@ export async function createDeps(): Promise<PipelineDeps> {
           })
         : null;
     if (!decisions) console.warn('OPENAI_API_KEY not set — Decisions quality gate disabled.');
+    else if (!dryRun && !tools.some((t) => t.name === PUBLISH_TOOLS.event.tool)) {
+        console.warn(`${PUBLISH_TOOLS.event.tool} not exposed by MCP — "publicar" items will stay PENDING.`);
+    }
 
-    return { mcp, parser, decisions, dryRun, maxItems, publishStatus: env('PUBLISH_STATUS') ?? 'PUBLISHED', mcpTools: tools.map((t) => t.name) };
+    return { mcp, parser, decisions, dryRun, maxItems, mcpTools: tools.map((t) => t.name) };
 }
 
 /** Runs the full pipeline for one source: discover → extract → prefilter → decisions → parser (MCP tools). */
 export async function runSource(source: SourceAdapter, deps: PipelineDeps, recorder: Recorder = noopRecorder): Promise<Counts> {
-    const { parser, decisions, dryRun, maxItems, publishStatus } = deps;
+    const { mcp, parser, decisions, dryRun, maxItems } = deps;
     const counts: Counts = { created: 0, updated: 0, skipped: 0, failed: 0, rejected: 0, published: 0 };
     let processed = 0;
 
@@ -137,19 +145,22 @@ export async function runSource(source: SourceAdapter, deps: PipelineDeps, recor
                 }
             }
 
-            const status = verdict === 'publicar' ? publishStatus : undefined;
             const result = await parser.parse(
-                { source: source.id, externalId, url, raw, status },
+                { source: source.id, externalId, url, raw },
                 { onToolCall: (c) => recorder.emit({ type: 'item.tool_call', seq, ...c }) },
             );
             counts[result.action]++;
+            const published =
+                verdict === 'publicar' && !dryRun && (result.action === 'created' || result.action === 'updated')
+                    ? await publishItem(mcp, deps.mcpTools, seq, source.id, result, recorder)
+                    : false;
+            if (published) counts.published++;
             recorder.emit({
                 ...resultEvent(seq, result.action, result.reason, itemStart),
                 eventId: result.eventId ?? null,
                 placeId: result.placeId ?? null,
-                status: status ?? null,
+                published,
             });
-            if (status && !dryRun && (result.action === 'created' || result.action === 'updated')) counts.published++;
             const ids = [result.eventId && `event=${result.eventId}`, result.placeId && `place=${result.placeId}`].filter(Boolean).join(' ');
             const tools = result.toolCalls.map((c) => (c.ok ? c.name : `${c.name}!`)).join(' → ');
             console.log(`[${source.id}] ${result.action} ${externalId}${ids ? ` (${ids})` : ''} — ${result.reason}`);
@@ -171,7 +182,40 @@ export function isBrokenRun(c: Counts): boolean {
 }
 
 function resultEvent(seq: number, action: string, reason: string, start: number): Extract<RunEvent, { type: 'item.result' }> {
-    return { type: 'item.result', seq, action, reason, eventId: null, placeId: null, status: null, durationMs: Date.now() - start };
+    return { type: 'item.result', seq, action, reason, eventId: null, placeId: null, published: false, durationMs: Date.now() - start };
+}
+
+/**
+ * Publishes a created/updated item after a `publicar` verdict. The place is published only when this item
+ * created it — an existing PENDING place is left for moderators. Tools the MCP server doesn't expose are skipped
+ * (createDeps already warned). Failures keep the item PENDING; they never fail the item. Returns whether the
+ * event was published.
+ */
+async function publishItem(
+    mcp: ApiMcpClient,
+    mcpTools: string[],
+    seq: number,
+    sourceId: string,
+    result: ParseResult,
+    recorder: Recorder,
+): Promise<boolean> {
+    const targets: { target: keyof typeof PUBLISH_TOOLS; id: string }[] = [];
+    if (result.eventId) targets.push({ target: 'event', id: result.eventId });
+    if (result.placeId && result.toolCalls.some((c) => c.name === 'create_place' && c.ok)) {
+        targets.push({ target: 'place', id: result.placeId });
+    }
+
+    let eventPublished = false;
+    for (const { target, id } of targets) {
+        const { tool, arg } = PUBLISH_TOOLS[target];
+        if (!mcpTools.includes(tool)) continue;
+        const res = await mcp.callTool(tool, { [arg]: id });
+        recorder.emit({ type: 'item.publish', seq, target, id, ok: !res.isError, result: res.text });
+        if (res.isError) console.warn(`[${sourceId}] could not publish ${target}=${id}: ${res.text.slice(0, 200)}`);
+        else console.log(`[${sourceId}] published ${target}=${id}`);
+        if (target === 'event') eventPublished = !res.isError;
+    }
+    return eventPublished;
 }
 
 function extractedEvent(seq: number, source: SourceAdapter, raw: unknown): RunEvent {
