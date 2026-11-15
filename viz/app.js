@@ -247,7 +247,6 @@ function scheduleRender() {
 function render() {
   const m = state.model;
   const status = runStatus();
-  $('#empty').hidden = !!state.selId;
   if (state.selId) ensureGraph();
 
   const stats = nodeStats(m);

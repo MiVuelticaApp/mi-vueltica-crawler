@@ -12,7 +12,7 @@ npm run crawl <sourceId>        # dev (tsx)
 npm run build && npm run crawl:prod <sourceId>   # compiled
 ```
 
-Available sources are registered in `src/sources/index.ts` (currently `mcj`).
+Available sources are registered in `src/sources/index.ts` (currently `mcj`, `ucr`).
 
 Handy for testing: `AI_DRY_RUN=true MAX_ITEMS=2 npm run crawl mcj`. In this mode only read-only MCP tools are available, so nothing is created.
 

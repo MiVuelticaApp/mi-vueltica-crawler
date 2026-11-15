@@ -15,7 +15,7 @@ try {
     // No .env file.
 }
 
-const PORT = Number(process.env.VIZ_PORT?.trim() || 4001);
+const PORT = Number(process.env.VIZ_PORT?.trim() || 4000);
 const HOST = '127.0.0.1';
 const POLL_MS = 500;
 const RUN_ID = /^[\w.-]+$/;
