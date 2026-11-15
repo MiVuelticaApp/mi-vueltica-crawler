@@ -17,6 +17,7 @@ Each item goes through the pipeline:
 
 - Sources are registered in `src/sources/index.ts` (currently `mcj`).
 - The Decisions quality gate (OpenAI) decides whether an item is published or sent to moderation. It is off when `OPENAI_API_KEY` is empty.
+- On a "publicar" verdict, the crawler code (never the model) calls the `publish_event` MCP tool after the item is created or updated, plus `publish_place` when the item created its place. The model never sees these tools. If the API doesn't expose them, items stay PENDING.
 - Every run writes a full trace that the visualizer can show live or replay.
 
 ## Tech stack
@@ -74,7 +75,6 @@ Variables in `.env` (see `.env.example`):
 | `AI_MAX_STEPS`, `MAX_ITEMS` | Parser step limit and item limit (for testing) |
 | `OPENAI_API_KEY` | Decisions quality gate (off when empty) |
 | `USD_CRC_RATE` | Reference exchange rate, colones per US dollar |
-| `PUBLISH_STATUS`, `PUBLISH_STATUS_TOOLS` | Status set on create / update when a decision says "publicar" |
 | `RUNS_DIR` | Folder for run traces (default `./runs`, `off` disables them) |
 | `VIZ_PORT` | Visualizer port (default 4000) |
 

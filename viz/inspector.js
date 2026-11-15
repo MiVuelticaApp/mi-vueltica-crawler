@@ -1,6 +1,6 @@
 // Right-hand drawer: node inspector (items that reached a node, with Input | Output) and item trace.
 import { esc, fmtMs, NODE_DEFS } from './graph.js';
-import { itemsAt, nodeStats, outcomeOf } from './model.js';
+import { isPublished, itemsAt, nodeStats, outcomeOf } from './model.js';
 
 const chip = (v, cls = v) => `<span class="chip c-${esc(cls)}">${esc(v)}</span>`;
 
@@ -54,6 +54,11 @@ function toolCallHtml(c, i, open = false) {
     <div class="lbl">args</div>${jsonHtml(c.args)}<div class="lbl">resultado</div>${jsonHtml(c.result)}</details>`;
 }
 
+function publishHtml(p) {
+  return `<details class="tool"><summary>${chip(p.ok ? 'ok' : 'error', p.ok ? 'created' : 'failed')} publicar ${esc(p.target)} <code>${esc(p.id)}</code></summary>
+    <div class="lbl">resultado</div>${jsonHtml(p.result)}</details>`;
+}
+
 /** Input and output of one node for one item. */
 function nodeIO(nodeId, it, m) {
   switch (nodeId) {
@@ -87,11 +92,13 @@ function nodeIO(nodeId, it, m) {
     }
     case 'parser': {
       const r = it.result;
+      const publishes = it.publishes ?? [];
       return {
-        input: jsonHtml({ source: m.start?.source, externalId: it.externalId, url: it.url, status: r?.status ?? (it.decision?.verdict === 'publicar' ? '(publicar)' : null) }),
+        input: jsonHtml({ source: m.start?.source, externalId: it.externalId, url: it.url, verdict: it.decision?.verdict ?? null }),
         output:
-          (r ? `<div class="row">${chip(r.action)} ${r.status ? chip(r.status, 'created') : ''} <span class="muted">${fmtMs(r.durationMs)}</span></div><p>${esc(r.reason)}</p>${kv([['event', r.eventId && `<code>${esc(r.eventId)}</code>`], ['place', r.placeId && `<code>${esc(r.placeId)}</code>`]])}` : '<p class="muted">en proceso…</p>') +
-          (it.tools.length ? `<div class="lbl">${it.tools.length} llamadas MCP</div>${it.tools.map((c, i) => toolCallHtml(c, i)).join('')}` : ''),
+          (r ? `<div class="row">${chip(r.action)} ${isPublished(it, m) ? chip('PUBLISHED', 'created') : ''} <span class="muted">${fmtMs(r.durationMs)}</span></div><p>${esc(r.reason)}</p>${kv([['event', r.eventId && `<code>${esc(r.eventId)}</code>`], ['place', r.placeId && `<code>${esc(r.placeId)}</code>`]])}` : '<p class="muted">en proceso…</p>') +
+          (it.tools.length ? `<div class="lbl">${it.tools.length} llamadas MCP</div>${it.tools.map((c, i) => toolCallHtml(c, i)).join('')}` : '') +
+          (publishes.length ? `<div class="lbl">publicación</div>${publishes.map(publishHtml).join('')}` : ''),
       };
     }
     case 'result':

@@ -31,7 +31,7 @@ export const parseEdge = (id) => {
 function item(m, seq, t) {
   let it = m.items.get(seq);
   if (!it) {
-    it = { seq, stage: 'discover', path: ['discover'], edges: [], tools: [], times: {}, t: {}, startT: t };
+    it = { seq, stage: 'discover', path: ['discover'], edges: [], tools: [], publishes: [], times: {}, t: {}, startT: t };
     m.items.set(seq, it);
     m.order.push(seq);
   }
@@ -138,6 +138,13 @@ export function applyEvent(m, ev) {
       return out;
     }
 
+    case 'item.publish': {
+      const it = item(m, ev.seq, t);
+      it.publishes.push(ev);
+      if (!ev.ok) bump(m.nodeErrors, 'parser');
+      return out;
+    }
+
     case 'item.result': {
       const it = item(m, ev.seq, t);
       it.result = ev;
@@ -175,6 +182,14 @@ export function outcomeOf(it) {
   return 'pending';
 }
 
+/** `published` comes from the publish tool; runs recorded before it carried a `status` instead. */
+export function isPublished(it, m) {
+  const r = it.result;
+  if (!r) return false;
+  if ('published' in r) return r.published === true;
+  return Boolean(r.status) && ['created', 'updated'].includes(r.action) && !m.start?.dryRun;
+}
+
 /** Totals for the top bar. */
 export function totals(m) {
   const c = { created: 0, updated: 0, skipped: 0, rejected: 0, failed: 0, pending: 0, published: 0, items: m.order.length };
@@ -182,7 +197,7 @@ export function totals(m) {
     const it = m.items.get(seq);
     const o = outcomeOf(it);
     c[o in c ? o : 'failed']++;
-    if (it.result?.status && ['created', 'updated'].includes(it.result.action) && !m.start?.dryRun) c.published++;
+    if (isPublished(it, m)) c.published++;
   }
   return c;
 }
