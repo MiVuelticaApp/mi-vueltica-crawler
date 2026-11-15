@@ -13,11 +13,13 @@ Crawls event sources and publishes what it finds to MiVueltica through the API's
 
 Each item goes through the pipeline:
 
-**source (discover / extract / prefilter) → Decisions quality gate → DeepSeek parser → MCP tools** (create or update events and places)
+**source (discover / extract / prefilter) → Decisions quality gate → DeepSeek parser → MCP tools** (create events and places; updates only once the API exposes an update tool)
 
 - Sources are registered in `src/sources/index.ts` (currently `mcj`).
 - The Decisions quality gate (OpenAI) decides whether an item is published or sent to moderation. It is off when `OPENAI_API_KEY` is empty.
 - On a "publicar" verdict, the crawler code (never the model) calls the `publish_event` MCP tool after the item is created or updated, plus `publish_place` when the item created its place. The model never sees these tools. If the API doesn't expose them, items stay PENDING.
+- Code sets some `create_event` fields itself, overriding the model. From the decision: `audiences`, `freeFor` and `wheelchair`, plus `pricePerPerson` (0 when free; for a paid tier the model's price is kept only if it fits the tier). `sourceId` always comes from `SOURCE_UUID_<ID>`. Without Decisions, the model fills the price and audience fields from the source.
+- A "publicar" item without a start time goes to moderation, because the parser sends midnight as the time.
 - Every run writes a full trace that the visualizer can show live or replay.
 
 ## Tech stack
@@ -69,7 +71,8 @@ Variables in `.env` (see `.env.example`):
 | Variable | Purpose |
 |---|---|
 | `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL` | Parser model |
-| `MCP_SERVER_URL`, `MCP_SERVER_TOKEN` | mi-vueltica-api MCP server |
+| `MCP_SERVER_URL`, `MCP_SERVER_TOKEN` | mi-vueltica-api MCP server. The token is a MODERATOR/ADMIN user JWT and expires after the API's `JWT_EXPIRES_IN` (default `7d`). A scheduled crawler then fails with exit code 1 until the token is renewed. |
+| `SOURCE_UUID_<ID>` (e.g. `SOURCE_UUID_MCJ`) | UUID of the API source for that crawler source, saved as `sourceId` on created content (empty = no `sourceId`) |
 | `MCP_ALLOWED_TOOLS` | Optional allowlist of MCP tools |
 | `AI_DRY_RUN` | `true` exposes only read-only tools |
 | `AI_MAX_STEPS`, `MAX_ITEMS` | Parser step limit and item limit (for testing) |

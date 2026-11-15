@@ -1,9 +1,10 @@
 import OpenAIDecisions from './decisions/OpenAIDecisions.js';
 import type { ParseAction, ParseResult } from './interfaces/IAIParser.js';
 import type IDecisions from './interfaces/IDecisions.js';
-import type { Verdict } from './interfaces/IDecisions.js';
+import type { DecisionAttributes, DecisionEvidence, Verdict } from './interfaces/IDecisions.js';
 import type SourceAdapter from './interfaces/ISource.js';
 import ApiMcpClient from './mcp/ApiMcpClient.js';
+import { toolArgsPatch } from './mcp/toolArgs.js';
 import DeepSeekParser from './parsers/DeepSeekParser.js';
 import type { RunEvent } from './telemetry/events.js';
 import { noopRecorder, type Recorder } from './telemetry/RunRecorder.js';
@@ -83,6 +84,8 @@ export async function createDeps(): Promise<PipelineDeps> {
 /** Runs the full pipeline for one source: discover → extract → prefilter → decisions → parser (MCP tools). */
 export async function runSource(source: SourceAdapter, deps: PipelineDeps, recorder: Recorder = noopRecorder): Promise<Counts> {
     const { mcp, parser, decisions, dryRun, maxItems } = deps;
+    const sourceUuid = env(`SOURCE_UUID_${source.id.toUpperCase()}`);
+    if (!sourceUuid) console.warn(`[${source.id}] SOURCE_UUID_${source.id.toUpperCase()} not set — content is saved without sourceId.`);
     const counts: Counts = { created: 0, updated: 0, skipped: 0, failed: 0, rejected: 0, published: 0 };
     let processed = 0;
 
@@ -106,11 +109,14 @@ export async function runSource(source: SourceAdapter, deps: PipelineDeps, recor
             }
 
             let verdict: Verdict = 'moderacion';
+            let attributes: DecisionAttributes | null = null;
+            let evidence: DecisionEvidence | null = null;
             if (decisions && source.toEvidence) {
                 try {
-                    const evidence = source.toEvidence(raw);
+                    evidence = source.toEvidence(raw);
                     const decision = await decisions.decide(evidence);
                     verdict = decision.verdict;
+                    attributes = decision;
                     recorder.emit({
                         type: 'item.decision',
                         seq,
@@ -143,10 +149,15 @@ export async function runSource(source: SourceAdapter, deps: PipelineDeps, recor
                     recorder.emit(resultEvent(seq, 'rejected', 'Rechazado por Decisions', itemStart));
                     continue;
                 }
+                // Without a start time the parser sends midnight (prompt rule 4); a moderator has to confirm it.
+                if (verdict === 'publicar' && evidence && !evidence.startTime) {
+                    verdict = 'moderacion';
+                    console.log(`[${source.id}] publicar → moderacion ${externalId} — sin hora de inicio`);
+                }
             }
 
             const result = await parser.parse(
-                { source: source.id, externalId, url, raw },
+                { source: source.id, externalId, url, raw, patchArgs: toolArgsPatch({ attributes, sourceUuid }) },
                 { onToolCall: (c) => recorder.emit({ type: 'item.tool_call', seq, ...c }) },
             );
             counts[result.action]++;

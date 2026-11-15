@@ -6,6 +6,11 @@ export interface ParseInput {
     externalId: string;
     url: string;
     raw: RawItem;
+    /**
+     * Applied by code to each tool call's arguments before it is sent (e.g. Decisions attributes, `sourceId`).
+     * Never shown to the model.
+     */
+    patchArgs?(tool: string, args: Record<string, unknown>): Record<string, unknown>;
 }
 
 export type ParseAction = 'created' | 'updated' | 'skipped' | 'failed';
