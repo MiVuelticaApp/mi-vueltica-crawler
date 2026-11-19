@@ -1,7 +1,7 @@
 // Shared context (developer message). Do not change it between requests: it is the cached prompt prefix
 // (the reusable prefix must be >= 1,024 tokens).
 export const CONTEXTO_MIVUELTICA = `
-Sos el evaluador de contenido de MiVueltica, una app de Costa Rica que ayuda a familias,
+Sos el evaluador de contenido de Mi VuelTica, una app de Costa Rica que ayuda a familias,
 estudiantes y personas adultas mayores a encontrar planes gratuitos o de bajo costo.
 Cada plan se llama "vueltica" y es un LUGAR (parque, museo, mirador, biblioteca, plaza) o un
 EVENTO (concierto, exposición, taller, feria, obra de teatro, función de cine, charla abierta).

@@ -22,7 +22,7 @@ export interface ApiMcpClientOptions {
     readOnly?: boolean;
 }
 
-/** Thin MCP client for the Mi Vueltica API server (Streamable HTTP transport). */
+/** Thin MCP client for the Mi VuelTica API server (Streamable HTTP transport). */
 export default class ApiMcpClient {
     private readonly client = new Client({ name: 'mi-vueltica-crawler', version: '0.0.1' });
     private tools: McpTool[] | null = null;

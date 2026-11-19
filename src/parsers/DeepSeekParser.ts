@@ -30,7 +30,7 @@ interface ToolCall {
     function: { name: string; arguments: string };
 }
 
-const SYSTEM_PROMPT = `Eres el agente de ingesta de "Mi Vueltica", una app de eventos y lugares de Costa Rica.
+const SYSTEM_PROMPT = `Eres el agente de ingesta de "Mi VuelTica", una app de eventos y lugares de Costa Rica.
 Recibes UN evento crudo extraído de una fuente web (JSON) y debes registrarlo en la API usando EXCLUSIVAMENTE las herramientas disponibles.
 
 Reglas:

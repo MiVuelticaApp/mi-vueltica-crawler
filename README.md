@@ -1,6 +1,6 @@
-# MiVueltica · Crawler
+# Mi VuelTica · Crawler
 
-Crawls event sources and publishes what it finds to MiVueltica through the API's MCP tools.
+Crawls event sources and publishes what it finds to Mi VuelTica through the API's MCP tools.
 
 | Repository | What it is |
 |---|---|
